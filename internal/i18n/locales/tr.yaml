@@ -128,6 +128,7 @@ messages:
   notifications_enabled_partial: "%d kullanıcı için etkinleştirildi, %d başarısız oldu - nedenler için günlüğe bakın."
   leave_rooms_done: "Temizlik tamamlandı: yönetici %d odadan ayrıldı, %d devre dışı üyelik ve %d bot üyeliği kaldırıldı."
   leave_rooms_failures: "%d kaldırma başarısız oldu - bu adımı yeniden çalıştırın veya günlüğe bakın."
+  leave_rooms_reminder: "Taşıma yöneticisi katıldığı odalarda kalır. Taşıma bitince 'import leave-rooms' komutunu çalıştırın."
   messages_exported_done: "Mesajlar dışa aktarıldı: %d mesaj, %d dosya"
   messages_imported_done: "Mesajlar içe aktarıldı: %d aktarıldı, %d atlandı, %d başarısız, files linked=%d uploaded=%d skipped=%d too_large=%d, reactions imported=%d skipped=%d failed=%d, pinned rooms_updated=%d events_added=%d failed=%d"
 

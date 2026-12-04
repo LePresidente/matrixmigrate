@@ -252,6 +252,7 @@ func runImportMemberships(cmd *cobra.Command, args []string) error {
 	printInfo("  %s", i18n.T("messages.result_members",
 		result.MembersAdded, result.MembersSkipped, result.MembersFailed))
 	printSuccess(i18n.T("messages.step_completed", "import_memberships"))
+	printInfo("%s", i18n.T("messages.leave_rooms_reminder"))
 	printSuccess(i18n.T("messages.migration_completed"))
 
 	return nil
@@ -359,6 +360,7 @@ func runImportMessages(cmd *cobra.Command, args []string) error {
 	}
 
 	printSuccess(i18n.T("messages.step_completed", "import_messages"))
+	printInfo("%s", i18n.T("messages.leave_rooms_reminder"))
 
 	return nil
 }

@@ -128,6 +128,7 @@ messages:
   notifications_enabled_partial: "Enabled for %d user(s), %d failed - see the log for the reasons."
   leave_rooms_done: "Cleanup done: admin left %d room(s), %d deactivated membership(s) and %d bot membership(s) removed."
   leave_rooms_failures: "%d removal(s) failed - re-run this step or check the log."
+  leave_rooms_reminder: "The migration admin stays in the rooms it joined. Run 'import leave-rooms' when the migration is finished."
   messages_exported_done: "Messages exported: %d messages, %d files"
   messages_imported_done: "Messages imported: %d imported, %d skipped, %d failed, files linked=%d uploaded=%d skipped=%d too_large=%d, reactions imported=%d skipped=%d failed=%d, pinned rooms_updated=%d events_added=%d failed=%d"
 

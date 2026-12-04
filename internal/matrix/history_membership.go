@@ -44,6 +44,46 @@ func (c *Client) roomMemberIDs(roomID string) ([]string, error) {
 	return resp.Members, nil
 }
 
+// roomMemberCache answers "is this user already joined to this room?" from the Synapse admin
+// API, which needs no membership of its own, asking once per room.
+//
+// It exists so a re-run can tell an already-applied membership from a missing one without
+// joining the admin to the room first. An admin join is not free: it is a visible event in
+// the room's timeline, and with the leave that follows it was showing up as a join/leave pair
+// in every room on every nightly run.
+type roomMemberCache struct {
+	client  *Client
+	members map[string]map[string]struct{} // nil entry: the list could not be read
+}
+
+func newRoomMemberCache(client *Client) *roomMemberCache {
+	return &roomMemberCache{client: client, members: make(map[string]map[string]struct{})}
+}
+
+// has reports whether userID is a joined member of roomID. Any doubt - no admin token, or the
+// member list could not be read - answers false, so the caller does what it did before this
+// check existed rather than skipping a membership that may be missing.
+func (c *roomMemberCache) has(roomID, userID string) bool {
+	if !c.client.HasAdminToken() {
+		return false
+	}
+	set, seen := c.members[roomID]
+	if !seen {
+		ids, err := c.client.roomMemberIDs(roomID)
+		if err != nil {
+			logger.Debug("roomMemberCache: member list for %s unavailable (%v); applying memberships without the check", roomID, err)
+		} else {
+			set = make(map[string]struct{}, len(ids))
+			for _, id := range ids {
+				set[id] = struct{}{}
+			}
+		}
+		c.members[roomID] = set
+	}
+	_, ok := set[userID]
+	return ok
+}
+
 // ensureHistoryAuthorsJoined joins every past author of a room's messages who is not
 // currently a member of it.
 //
