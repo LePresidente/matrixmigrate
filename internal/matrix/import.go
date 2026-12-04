@@ -905,11 +905,13 @@ func (i *Importer) ApplyTeamMemberships(
 	spaceMapping map[string]string,
 	defaultSpaceOwnerID string,
 	progress ImportProgressCallback,
-) (*ImportStats, []string, error) {
+) (*ImportStats, error) {
 	stats := &ImportStats{}
 	total := len(memberships)
 	ensuredSpacesForForceJoin := make(map[string]struct{})
 	unjoinableSpaces := make(map[string]struct{})
+	spaceMembers := newRoomMemberCache(i.client)
+	alreadyPresent := 0
 
 	// Deleted accounts under the deactivated mode must end up in no space at all - see
 	// deletedUsersExcluded. A deleted TeamMember row is a different thing and is skipped
@@ -954,6 +956,15 @@ func (i *Importer) ApplyTeamMemberships(
 			if !spaceExists {
 				logger.Warn("Team membership %d/%d skipped: team %s not in mapping", idx+1, total, membership.TeamID)
 			}
+			stats.MembersSkipped++
+			continue
+		}
+
+		// A member who is already in the space needs nothing. Checking first keeps a re-run
+		// from putting the admin into every space just to confirm what is already true: each
+		// such entry is a visible "joined" line in the space's timeline.
+		if spaceMembers.has(spaceID, userID) {
+			alreadyPresent++
 			stats.MembersSkipped++
 			continue
 		}
@@ -1003,17 +1014,19 @@ func (i *Importer) ApplyTeamMemberships(
 		stats.MembersAdded++
 	}
 
-	logger.Info("Team membership import completed: added=%d, skipped=%d, failed=%d",
-		stats.MembersAdded, stats.MembersSkipped, stats.MembersFailed)
+	logger.Info("Team membership import completed: added=%d, skipped=%d (already present=%d), failed=%d",
+		stats.MembersAdded, stats.MembersSkipped, alreadyPresent, stats.MembersFailed)
 	if deletedSkipped > 0 {
 		logger.Info("Team membership import: %d membership(s) skipped because the account is deleted in Mattermost and deleted_user_mode is %q", deletedSkipped, DeletedUserModeDeactivated)
 	}
-
-	spacesToLeave := make([]string, 0, len(ensuredSpacesForForceJoin))
-	for spaceID := range ensuredSpacesForForceJoin {
-		spacesToLeave = append(spacesToLeave, spaceID)
+	if len(ensuredSpacesForForceJoin) > 0 {
+		// The admin stays: message import may need it in the same spaces, and leaving now
+		// only to come back would write a second join/leave pair into each timeline.
+		// `import leave-rooms` withdraws it once, at the end of the run.
+		logger.Info("Team membership import: admin remains in %d space(s) until `import leave-rooms`", len(ensuredSpacesForForceJoin))
 	}
-	return stats, spacesToLeave, nil
+
+	return stats, nil
 }
 
 // deletedUserIDs indexes which Mattermost user IDs belong to deleted accounts.
@@ -1048,7 +1061,8 @@ func (i *Importer) deletedUsersExcluded() bool {
 // For group channels (type G), after inviting all members we set equal power levels (50) for everyone to match Mattermost.
 // Direct channels (type D) are skipped: both participants were already added during ImportDirectChannelsAsDMs (CreateDirectRoom).
 // When force_join is enabled and the client has an AS token, for group (G) and private (P) rooms the admin is invited by the room owner,
-// joins with power level 100, force-joins members, then leaves. defaultRoomOwnerID is used when channel has no creator_id (e.g. group channels).
+// joins with power level 100 and force-joins members; it stays until `import leave-rooms`. Members already in the room are
+// skipped without the admin entering it. defaultRoomOwnerID is used when channel has no creator_id (e.g. group channels).
 // channels is used to identify group and direct channels; can be nil (then no equal power levels, and no DM skip).
 func (i *Importer) ApplyChannelMemberships(
 	channels []mattermost.Channel,
@@ -1125,9 +1139,12 @@ func (i *Importer) ApplyChannelMemberships(
 	// Per group-channel room ID, collect Matrix user IDs that were added (for equal power levels later)
 	groupRoomMembers := make(map[string][]string)
 
-	// When force_join + AS: rooms we joined (via owner invite) so we can leave after processing all memberships
-	roomsToLeaveAfter := make(map[string]struct{})
 	ensuredRoomsForForceJoin := make(map[string]struct{})
+	roomMembers := newRoomMemberCache(i.client)
+	alreadyPresent := 0
+	// Group rooms that gained a member this run. Only these get their power levels rewritten:
+	// doing it for every group room on every run would add a state event to each timeline.
+	groupRoomsChanged := make(map[string]struct{})
 	recoveryAttemptedRooms := make(map[string]struct{})
 	unjoinableRooms := make(map[string]struct{})
 	unjoinableRoomSkipCounts := make(map[string]int)
@@ -1203,6 +1220,19 @@ func (i *Importer) ApplyChannelMemberships(
 			continue
 		}
 
+		// A member who is already in the room needs nothing. Checking first keeps a re-run
+		// from putting the admin into every room just to confirm what is already true: each
+		// such entry is a visible "joined" line in the room's timeline.
+		if roomMembers.has(roomID, userID) {
+			if groupChannelIDs[membership.ChannelID] {
+				groupRoomMembers[roomID] = append(groupRoomMembers[roomID], userID)
+			}
+			alreadyPresent++
+			bump(skippedByType, channelType)
+			stats.MembersSkipped++
+			continue
+		}
+
 		// For non-D rooms with force_join: ensure admin is in room with PL100 once before force-join.
 		if i.client.ForceJoinEnabled() && i.client.HasASToken() && !channel.IsDirect() {
 			if _, blocked := unjoinableRooms[roomID]; blocked {
@@ -1267,7 +1297,6 @@ func (i *Importer) ApplyChannelMemberships(
 							logger.Warn("ApplyChannelMemberships: proceeding without PL escalation for room %s; force-join can continue", roomID)
 							roomEnsureErr = nil
 							ensuredRoomsForForceJoin[roomID] = struct{}{}
-							roomsToLeaveAfter[roomID] = struct{}{}
 						}
 						// One-time best-effort recovery for unjoinable rooms:
 						// promote fallback owner and tag room name so it is easy to find.
@@ -1300,7 +1329,6 @@ func (i *Importer) ApplyChannelMemberships(
 								logger.Warn("ApplyChannelMemberships: room %s recovered and renamed as unjoinable marker", roomID)
 								roomEnsureErr = nil
 								ensuredRoomsForForceJoin[roomID] = struct{}{}
-								roomsToLeaveAfter[roomID] = struct{}{}
 							}
 						}
 						}
@@ -1314,7 +1342,6 @@ func (i *Importer) ApplyChannelMemberships(
 						}
 					} else {
 						ensuredRoomsForForceJoin[roomID] = struct{}{}
-						roomsToLeaveAfter[roomID] = struct{}{}
 						logger.Info("ApplyChannelMemberships: admin joined room %s (PL 100) for force-join", roomID)
 					}
 				}
@@ -1340,12 +1367,9 @@ func (i *Importer) ApplyChannelMemberships(
 			stats.MembersFailed++
 			continue
 		}
-		// Ensure admin cleanup covers all channels where force-join succeeded in this run.
-		if i.client.ForceJoinEnabled() && i.client.HasASToken() && !channel.IsDirect() {
-			roomsToLeaveAfter[roomID] = struct{}{}
-		}
 		if groupChannelIDs[membership.ChannelID] {
 			groupRoomMembers[roomID] = append(groupRoomMembers[roomID], userID)
+			groupRoomsChanged[roomID] = struct{}{}
 		}
 
 		logger.Success("Channel membership %d/%d: %s added to room", idx+1, total, userID)
@@ -1368,6 +1392,9 @@ func (i *Importer) ApplyChannelMemberships(
 	// For group channels, set equal power levels (50) for all members to match Mattermost
 	for roomID, memberIDs := range groupRoomMembers {
 		if len(memberIDs) == 0 {
+			continue
+		}
+		if _, changed := groupRoomsChanged[roomID]; !changed {
 			continue
 		}
 		uniqueMembers := make(map[string]struct{})
@@ -1398,22 +1425,15 @@ func (i *Importer) ApplyChannelMemberships(
 		}
 	}
 
-	// Leave rooms we joined for force-join so the admin is not left in group/private rooms.
-	// This runs after group power-level updates so admin is still present to send PL state.
-	leftChannels := 0
-	failedLeaveChannels := 0
-	for roomID := range roomsToLeaveAfter {
-		logger.Debug("ApplyChannelMemberships: LeaveRoom %s (admin leaving after force-join)", roomID)
-		if err := i.client.LeaveRoom(roomID); err != nil {
-			logger.Warn("ApplyChannelMemberships: admin leave room %s after force-join: %v", roomID, err)
-			failedLeaveChannels++
-		} else {
-			logger.Info("ApplyChannelMemberships: admin left room %s", roomID)
-			leftChannels++
-		}
+	// The admin stays in the rooms it joined: message import needs it in the same rooms, and
+	// leaving now only to come back would write a second join/leave pair into each timeline.
+	// `import leave-rooms` withdraws it once, at the end of the run.
+	if len(ensuredRoomsForForceJoin) > 0 {
+		logger.Info("ApplyChannelMemberships: admin remains in %d room(s) until `import leave-rooms`", len(ensuredRoomsForForceJoin))
 	}
-	logger.Info("ApplyChannelMemberships: admin cleanup completed: left_channels=%d leave_failures=%d attempted=%d",
-		leftChannels, failedLeaveChannels, len(roomsToLeaveAfter))
+	if alreadyPresent > 0 {
+		logger.Info("ApplyChannelMemberships: %d membership(s) already present in Matrix, left untouched", alreadyPresent)
+	}
 
 	if deletedSkipped > 0 {
 		logger.Info("Channel membership import: %d membership(s) skipped because the account is deleted in Mattermost and deleted_user_mode is %q", deletedSkipped, DeletedUserModeDeactivated)
@@ -2253,7 +2273,13 @@ func (i *Importer) ImportMessagesWithFiles(
 	// Anyone who posted in a channel and later left it is absent from the room, and the AS
 	// cannot send as a non-member. Join them before the loop rather than discovering it one
 	// M_FORBIDDEN at a time.
-	i.historyJoins = append(i.historyJoins, i.ensureHistoryAuthorsJoined(posts, channelToRoom, userMapping)...)
+	//
+	// Only posts still to be sent count. Joining the authors of already-imported history would
+	// re-add, then withdraw, everyone who ever left a channel on every re-run - a join/leave
+	// pair in the room for each of them, for messages that are not sent again. The rarer sends
+	// for already-imported posts (attachments an earlier run did not get to) recover the
+	// membership one refusal at a time in sendWithMembershipRecovery.
+	i.historyJoins = append(i.historyJoins, i.ensureHistoryAuthorsJoined(unimportedPosts(posts, existingMapping), channelToRoom, userMapping)...)
 
 	// Index every post's target room up front. The reaction pass needs the room of a post that
 	// the loop below may skip as already imported, and those skips `continue` before the room
@@ -2572,6 +2598,20 @@ func (i *Importer) importAttachmentsAsPost(
 	return true
 }
 
+// unimportedPosts returns the posts that have no entry in mapping yet, in their original order.
+func unimportedPosts(posts []mattermost.Post, mapping map[string]string) []mattermost.Post {
+	if len(mapping) == 0 {
+		return posts
+	}
+	out := make([]mattermost.Post, 0, len(posts))
+	for idx := range posts {
+		if _, done := mapping[posts[idx].ID]; !done {
+			out = append(out, posts[idx])
+		}
+	}
+	return out
+}
+
 // sendUnrecordedPostFiles sends the attachments of an already-imported post that no earlier run
 // recorded as sent - because its upload failed, or the run stopped before reaching it. They go
 // out exactly as on a first run: same room, sender and timestamp, and in the post's thread when
@@ -2844,10 +2884,12 @@ func (i *Importer) EnableEmailNotifications(
 // LeaveMigratedRooms makes the migration admin leave every room and space it created,
 // given the room and space IDs from the asset mapping.
 //
-// The import steps already leave rooms inline once force-join is done, but a failure there
-// is only logged as a warning, which leaves the admin sitting in a private room or someone
-// else's DM. This is the sweep for those leftovers, and it is safe to re-run: a room the
-// admin is not in counts as already left, not as an error.
+// This is the one place the admin leaves the rooms that membership and message import put it
+// in. They no longer leave inline: leaving after memberships only to rejoin for messages wrote
+// two join/leave pairs into every room per run, all of them visible to the room's members.
+// Run it at the end of every migration, including one that failed partway, or the admin stays
+// in private rooms and DMs. It is safe to re-run: a room the admin is not in counts as already
+// left, not as an error.
 func (i *Importer) LeaveMigratedRooms(roomIDs []string, progress ImportProgressCallback) (*ImportStats, error) {
 	stats := &ImportStats{}
 	total := len(roomIDs)

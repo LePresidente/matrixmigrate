@@ -1160,7 +1160,7 @@ func (o *Orchestrator) ImportMemberships(progress ProgressCallback) (*OperationR
 	if progress != nil {
 		progress("team_memberships", 0, len(memberships.TeamMembers), "")
 	}
-	teamStats, spacesToLeaveAfterMembershipImport, err := importer.ApplyTeamMemberships(memberships.TeamMembers, users, mapping.Users, mapping.Teams, defaultRoomOwnerID, importProgress)
+	teamStats, err := importer.ApplyTeamMemberships(memberships.TeamMembers, users, mapping.Users, mapping.Teams, defaultRoomOwnerID, importProgress)
 	if err != nil {
 		o.state.FailStep(StepImportMemberships, err)
 		o.SaveState()
@@ -1178,20 +1178,9 @@ func (o *Orchestrator) ImportMemberships(progress ProgressCallback) (*OperationR
 		return nil, fmt.Errorf("failed to apply channel memberships: %w", err)
 	}
 
-	// Final cleanup for membership import:
-	// remove admin from spaces that were joined for force-join/bootstrap.
-	leftSpaces := 0
-	failedLeaveSpaces := 0
-	for _, spaceID := range spacesToLeaveAfterMembershipImport {
-		if err := o.mxClient.LeaveRoom(spaceID); err != nil {
-			logger.Warn("Import memberships cleanup: admin leave space %s failed: %v", spaceID, err)
-			failedLeaveSpaces++
-		} else {
-			leftSpaces++
-		}
-	}
-	logger.Info("Import memberships cleanup: admin left spaces=%d leave_failures=%d attempted=%d",
-		leftSpaces, failedLeaveSpaces, len(spacesToLeaveAfterMembershipImport))
+	// The admin is not withdrawn from the rooms and spaces it joined here: message import
+	// needs it in the same places, and every leave-then-rejoin is a visible join/leave pair in
+	// the timeline. `import leave-rooms` withdraws it once, at the end of the run.
 
 	if o.interrupted() {
 		return nil, o.failInterrupted(StepImportMemberships,

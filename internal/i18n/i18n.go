@@ -161,6 +161,7 @@ type MessageStrings struct {
 	NotificationsEnabledPartial string `yaml:"notifications_enabled_partial"`
 	LeaveRoomsDone              string `yaml:"leave_rooms_done"`
 	LeaveRoomsFailures          string `yaml:"leave_rooms_failures"`
+	LeaveRoomsReminder          string `yaml:"leave_rooms_reminder"`
 	MessagesExportedDone        string `yaml:"messages_exported_done"`
 	MessagesImportedDone        string `yaml:"messages_imported_done"`
 }
@@ -613,6 +614,8 @@ func getMessageString(l *Locale, key string) string {
 		return l.Messages.LeaveRoomsDone
 	case "leave_rooms_failures":
 		return l.Messages.LeaveRoomsFailures
+	case "leave_rooms_reminder":
+		return l.Messages.LeaveRoomsReminder
 	case "messages_exported_done":
 		return l.Messages.MessagesExportedDone
 	case "messages_imported_done":

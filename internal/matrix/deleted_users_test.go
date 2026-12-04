@@ -95,7 +95,7 @@ func TestApplyTeamMembershipsSkipsDeletedUsers(t *testing.T) {
 		{TeamID: "t1", UserID: "u_alice"},
 		{TeamID: "t1", UserID: "u_dave"},
 	}
-	stats, _, err := i.ApplyTeamMemberships(teamMembers, users, userMapping,
+	stats, err := i.ApplyTeamMemberships(teamMembers, users, userMapping,
 		map[string]string{"t1": "!space:example.com"}, "@admin:example.com", nil)
 	if err != nil {
 		t.Fatalf("ApplyTeamMemberships: %v", err)
